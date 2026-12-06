@@ -547,6 +547,8 @@ Only a passing artifact enables live gated release with matching `policy_id`/`po
 
 `/health/live` and `/health/ready` make no inference calls. `/api/status` exposes redacted mode, limits, policy and budget state.
 
+`/api/metrics` serves Prometheus text: database reachability, runs by status, jobs by kind and status, queue depth, oldest queued job age, ledger provider calls and charged cost by phase, and per-process HTTP and rate-limit counters. It follows the `/api/` operator-token rule, so give the scraper the bearer token. Labels carry only internal status, kind and phase names; no content, IDs or credentials. If PostgreSQL cannot be read it still answers 200 with `evidence_lab_database_up 0`. Alert on that, on queue depth or oldest-job age, and on a falling share of `answered` runs.
+
 Connections and request limits:
 
 - `database.pool_max_size` (default 10) bounds the PostgreSQL connections each API or worker process holds. Size it below the server's `max_connections` divided by the number of processes.

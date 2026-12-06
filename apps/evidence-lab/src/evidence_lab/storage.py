@@ -1181,6 +1181,22 @@ class Store:
                                "live_charged_cost": sum(row["charged_cost"] for row in rows if not row["mock"]),
                                "active_calls": sum(row["active_calls"] for row in rows)})
 
+    def metrics_snapshot(self) -> dict:
+        """Aggregate counts for operational metrics; no content, IDs or secrets."""
+        with self._transaction(readonly=True) as connection:
+            runs = connection.execute(
+                "SELECT status,count(*) AS count FROM evidence_runs GROUP BY status ORDER BY status").fetchall()
+            jobs = connection.execute(
+                "SELECT kind,status,count(*) AS count FROM evidence_jobs GROUP BY kind,status ORDER BY kind,status"
+            ).fetchall()
+            oldest = _required_row(connection.execute(
+                "SELECT COALESCE(EXTRACT(EPOCH FROM clock_timestamp()-min(created_at)),0) AS seconds "
+                "FROM evidence_jobs WHERE status='queued'").fetchone())["seconds"]
+            calls = connection.execute(
+                "SELECT mock,phase,status,count(*) AS count,COALESCE(sum(charged_cost),0) AS charged_cost "
+                "FROM evidence_calls GROUP BY mock,phase,status ORDER BY mock,phase,status").fetchall()
+            return _json_safe({"runs": runs, "jobs": jobs, "oldest_queued_job_seconds": oldest, "calls": calls})
+
     def delete_corpus(self, corpus_id: str) -> dict:
         """Atomically purge corpus content while retaining anonymous global accounting."""
         with self._transaction() as connection:

@@ -722,7 +722,9 @@ def test_pooled_store_bounds_connections_and_releases_on_close(store, storage_ds
     try:
         def backend_pid(_):
             with pooled._transaction(readonly=True) as connection:
-                return connection.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+                row = connection.execute("SELECT pg_backend_pid() AS pid").fetchone()
+                assert row is not None
+                return row["pid"]
 
         with ThreadPoolExecutor(max_workers=8) as executor:
             pids = set(executor.map(backend_pid, range(32)))
@@ -745,3 +747,15 @@ def test_pooled_store_maps_unreachable_database_to_storage_error():
         assert "wrong" not in str(caught.value)
     finally:
         pooled.close()
+
+
+def test_metrics_snapshot_aggregates_without_content(store):
+    empty = store.metrics_snapshot()
+    assert empty["runs"] == [] and empty["jobs"] == [] and empty["calls"] == []
+    assert empty["oldest_queued_job_seconds"] == 0
+    store.enqueue_job("ingest", {"note": "private payload text"})
+    store.enqueue_job("ingest", {"note": "private payload text"})
+    snapshot = store.metrics_snapshot()
+    assert snapshot["jobs"] == [{"kind": "ingest", "status": "queued", "count": 2}]
+    assert snapshot["oldest_queued_job_seconds"] >= 0
+    assert "private payload text" not in str(snapshot)

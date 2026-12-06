@@ -24,6 +24,7 @@ from evidence_lab.worker import Worker
 from evidence_lab.domain import CallContext, ProviderError
 from evidence_lab.ingestion import admit_document, pipeline_revision
 from evidence_lab.policy import policy_state
+from evidence_lab.metrics import CONTENT_TYPE as METRICS_CONTENT_TYPE, RequestCounters, render as render_metrics
 from evidence_lab.ratelimit import RateLimiter, client_key, retry_after_header
 from evidence_lab.retrieval import retrieve_evidence, space_manifest
 from evidence_lab.storage import Store
@@ -142,6 +143,8 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
     app.state.config, app.state.store, app.state.hub = config, store, hub
     rate_limit = config.runtime.api_rate_limit_per_minute
     app.state.rate_limiter = RateLimiter(rate_limit) if rate_limit else None
+    app.state.request_counters = RequestCounters()
+    app.state.rate_limited = 0
 
     @app.middleware("http")
     async def operator_boundary(request: Request, call_next):
@@ -155,6 +158,7 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
                 wait = limiter.acquire(client_key(supplied, request.client.host if request.client else None,
                                                   authenticated=authenticated))
                 if wait:
+                    app.state.rate_limited += 1
                     return JSONResponse({"detail": "Too many requests. Retry later.", "code": "rate_limited"},
                                         status_code=429, headers={"Retry-After": retry_after_header(wait),
                                                                   "Cache-Control": "no-store"})
@@ -181,6 +185,8 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
                     return JSONResponse({"detail": "Upload exceeds the configured limit.", "code": "upload_too_large"},
                                         status_code=413)
         response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            app.state.request_counters.record(request.method, response.status_code)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
@@ -267,6 +273,15 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
         ready = store.health()
         return JSONResponse({"status": "ready" if ready else "not_ready", "mode": config.runtime.mode},
                             status_code=200 if ready else 503)
+
+    @app.get("/api/metrics")
+    async def metrics():
+        try:
+            snapshot = await run_in_threadpool(store.metrics_snapshot)
+        except ProviderError:
+            snapshot = None
+        body = render_metrics(snapshot, app.state.request_counters.snapshot(), app.state.rate_limited)
+        return Response(body, media_type=METRICS_CONTENT_TYPE)
 
     @app.get("/api/status")
     def status(request: Request, corpus_id: str = "default"):
