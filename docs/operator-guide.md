@@ -547,6 +547,11 @@ Only a passing artifact enables live gated release with matching `policy_id`/`po
 
 `/health/live` and `/health/ready` make no inference calls. `/api/status` exposes redacted mode, limits, policy and budget state.
 
+Connections and request limits:
+
+- `database.pool_max_size` (default 10) bounds the PostgreSQL connections each API or worker process holds. Size it below the server's `max_connections` divided by the number of processes.
+- `runtime.api_rate_limit_per_minute` (default 600; `null` disables it) is a per-process token bucket on `/api/` routes. A request with a valid operator token gets its own bucket. Every other request, including one with a wrong token, is keyed by client address, so rotating guessed tokens does not reset the limit. Over the limit the API returns 429 with `Retry-After`. Behind Caddy all anonymous clients share the proxy address, so limit per client at the proxy too if needed. Health endpoints are not limited.
+
 Backup and empty-target restore:
 
 ```bash

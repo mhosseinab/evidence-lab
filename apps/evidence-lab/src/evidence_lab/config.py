@@ -62,6 +62,8 @@ class RuntimeConfig(_StrictConfig):
     worker_lease_seconds: int = Field(default=120, ge=10, le=3600)
     poll_seconds: float = Field(default=0.5, gt=0, le=60)
     operator_token: SecretStr | None = Field(default=None, repr=False)
+    # Requests per minute per client on /api/; null disables the limiter.
+    api_rate_limit_per_minute: int | None = Field(default=600, ge=1, le=100000)
 
     @field_validator("operator_token")
     @classmethod

@@ -24,6 +24,7 @@ from evidence_lab.worker import Worker
 from evidence_lab.domain import CallContext, ProviderError
 from evidence_lab.ingestion import admit_document, pipeline_revision
 from evidence_lab.policy import policy_state
+from evidence_lab.ratelimit import RateLimiter, client_key, retry_after_header
 from evidence_lab.retrieval import retrieve_evidence, space_manifest
 from evidence_lab.storage import Store
 from evidence_lab.graph import graph_descriptor
@@ -139,19 +140,30 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(UploadBodyLimit, limit=config.ingestion.max_upload_bytes + 1024**2)
     app.state.config, app.state.store, app.state.hub = config, store, hub
+    rate_limit = config.runtime.api_rate_limit_per_minute
+    app.state.rate_limiter = RateLimiter(rate_limit) if rate_limit else None
 
     @app.middleware("http")
     async def operator_boundary(request: Request, call_next):
         if request.url.path.startswith("/api/"):
             token = config.runtime.operator_token
+            supplied = request.headers.get("authorization", "")
+            authenticated = bool(token) and hmac.compare_digest(
+                supplied.encode(), ("Bearer " + token.get_secret_value()).encode())
+            limiter = app.state.rate_limiter
+            if limiter is not None:
+                wait = limiter.acquire(client_key(supplied, request.client.host if request.client else None,
+                                                  authenticated=authenticated))
+                if wait:
+                    return JSONResponse({"detail": "Too many requests. Retry later.", "code": "rate_limited"},
+                                        status_code=429, headers={"Retry-After": retry_after_header(wait),
+                                                                  "Cache-Control": "no-store"})
             is_mcp = request.url.path == "/api/mcp" or request.url.path.startswith("/api/mcp/")
             if is_mcp and (token is None or not token.get_secret_value().strip()):
                 return JSONResponse({"detail": "MCP requires a configured operator token.", "code": "unauthorized"},
                                     status_code=401)
             if token:
-                supplied = request.headers.get("authorization", "")
-                expected = "Bearer " + token.get_secret_value()
-                if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                if not authenticated:
                     return JSONResponse({"detail": "An operator token is required.", "code": "unauthorized"},
                                         status_code=401)
             # REST writes retain same-origin protection. Authenticated MCP requests
