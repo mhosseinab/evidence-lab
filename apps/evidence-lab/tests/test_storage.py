@@ -713,3 +713,35 @@ def test_operator_release_rejects_invalid_or_stale_checks(store, damage):
         store.operator_release(run["id"], "release", "Review", threshold=.99 if damage == "threshold" else .9)
     assert error.value.status == "invalid_state"
     assert store.get_run(run["id"])["status"] == "shadow"
+
+
+def test_pooled_store_bounds_connections_and_releases_on_close(store, storage_dsn):
+    from concurrent.futures import ThreadPoolExecutor
+
+    pooled = Store(storage_dsn, pool_max_size=2)
+    try:
+        def backend_pid(_):
+            with pooled._transaction(readonly=True) as connection:
+                return connection.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            pids = set(executor.map(backend_pid, range(32)))
+        assert 1 <= len(pids) <= 2
+        assert pooled.health() is True
+    finally:
+        pooled.close()
+    assert pooled._pool is None
+    pooled.close()  # idempotent
+
+
+def test_pooled_store_maps_unreachable_database_to_storage_error():
+    pooled = Store("postgresql://evidence:wrong@127.0.0.1:1/evidence_missing", pool_max_size=1)
+    pooled._connection_pool().timeout = 0.5
+    try:
+        with pytest.raises(StorageError) as caught:
+            with pooled._transaction():
+                pass
+        assert caught.value.status == "storage_unavailable"
+        assert "wrong" not in str(caught.value)
+    finally:
+        pooled.close()

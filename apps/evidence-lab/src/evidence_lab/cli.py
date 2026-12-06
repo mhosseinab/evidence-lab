@@ -136,6 +136,13 @@ def export_evaluation(report, output):
 
 async def run_command(args, config):
     store = make_store(config)
+    try:
+        return await _run_command(args, config, store)
+    finally:
+        store.close()
+
+
+async def _run_command(args, config, store):
     if args.command == "qualify":
         from evidence_lab.evaluation import qualify_policy
         report = strict_json(args.report.read_text(encoding="utf-8"))

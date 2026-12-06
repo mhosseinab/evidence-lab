@@ -96,7 +96,8 @@ def public_job(job: dict) -> dict:
 
 def make_store(config) -> Store:
     return Store(config.database.dsn, limits=config.ingestion.model_dump(mode="json"), memory=config.memory.model_dump(),
-                 browser_credentials=config.runtime.mode == "live" and config.runtime.credentials == "browser")
+                 browser_credentials=config.runtime.mode == "live" and config.runtime.credentials == "browser",
+                 pool_max_size=config.database.pool_max_size)
 
 
 def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
@@ -105,6 +106,7 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
 
     if isinstance(config, (str, Path)):
         config = load_config(config)
+    owns_store = store is None
     store = store if store is not None else make_store(config)
     owns_hub = hub is None
     hub = hub if hub is not None else ProviderHub(config, store=store)
@@ -130,6 +132,8 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
             yield
         if owns_hub:
             await hub.aclose()
+        if owns_store:
+            await run_in_threadpool(store.close)
 
     app = FastAPI(title="Evidence Lab", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)

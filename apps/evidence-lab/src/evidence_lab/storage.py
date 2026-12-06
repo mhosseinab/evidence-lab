@@ -16,6 +16,8 @@ from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 from typing import Any, overload
 
+import threading
+
 import psycopg
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
@@ -163,18 +165,44 @@ def _cost(value):
 
 
 class Store:
-    def __init__(self, dsn: str, limits: dict | None = None, memory: dict | None = None, *, browser_credentials: bool = False):
+    def __init__(self, dsn: str, limits: dict | None = None, memory: dict | None = None, *, browser_credentials: bool = False,
+                 pool_max_size: int | None = None):
         self._dsn = dsn
+        # Long-lived processes (API, worker) reuse connections through a bounded
+        # pool. Short-lived callers and tests keep one connection per transaction.
+        self._pool_max_size = pool_max_size
+        self._pool = None
+        self._pool_lock = threading.Lock()
         self.browser_credentials = browser_credentials
         self.limits = {**DEFAULT_LIMITS, **(limits or {})}
         self.memory = {**DEFAULT_MEMORY, **(memory or {})}
 
+    def _connection_pool(self):
+        with self._pool_lock:
+            if self._pool is None:
+                from psycopg_pool import ConnectionPool
+                self._pool = ConnectionPool(
+                    self._dsn, min_size=1, max_size=self._pool_max_size, open=False, timeout=10,
+                    kwargs={"row_factory": dict_row, "connect_timeout": 10},
+                    check=ConnectionPool.check_connection, name="evidence-lab")
+                self._pool.open(wait=False)
+            return self._pool
+
+    def _connect(self):
+        if self._pool_max_size:
+            return self._connection_pool().connection()
+        return psycopg.Connection[DictRow].connect(self._dsn, row_factory=dict_row, connect_timeout=10)
+
+    def close(self):
+        with self._pool_lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.close()
+
     @contextmanager
     def _transaction(self, *, readonly=False):
         try:
-            with psycopg.Connection[DictRow].connect(
-                self._dsn, row_factory=dict_row, connect_timeout=10,
-            ) as connection:
+            with self._connect() as connection:
                 if readonly:
                     connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 yield connection

@@ -70,7 +70,7 @@ per-option probabilities; they remain uncalibrated model outputs.
 
 ## Store
 
-`evidence_lab.storage.Store(dsn: str, limits: dict | None = None)` uses sync psycopg connections, short transactions. Public methods:
+`evidence_lab.storage.Store(dsn: str, limits: dict | None = None, ..., pool_max_size: int | None = None)` uses sync psycopg connections, short transactions. With `pool_max_size` (API and worker set it from `database.pool_max_size`, default 10) connections come from a bounded `psycopg_pool` pool released by `Store.close()`; without it each transaction opens its own connection. Public methods:
 
 * `migrate()` and `health() -> bool`
 * `ensure_corpus(corpus_id: str, space: dict) -> dict` where space has id, dimensions, model, fingerprint. Never silently switch an existing active space.

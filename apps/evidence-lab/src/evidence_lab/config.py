@@ -77,6 +77,7 @@ class RuntimeConfig(_StrictConfig):
 
 class DatabaseConfig(_StrictConfig):
     dsn: str = Field(default="postgresql://evidence:evidence@localhost:5432/evidence_lab", repr=False)
+    pool_max_size: int = Field(default=10, ge=1, le=100)
 
     @field_validator("dsn")
     @classmethod
