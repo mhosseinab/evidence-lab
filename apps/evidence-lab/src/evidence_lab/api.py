@@ -24,6 +24,8 @@ from evidence_lab.worker import Worker
 from evidence_lab.domain import CallContext, ProviderError
 from evidence_lab.ingestion import admit_document, pipeline_revision
 from evidence_lab.policy import policy_state
+from evidence_lab.metrics import CONTENT_TYPE as METRICS_CONTENT_TYPE, RequestCounters, render as render_metrics
+from evidence_lab.ratelimit import RateLimiter, client_key, retry_after_header
 from evidence_lab.retrieval import retrieve_evidence, space_manifest
 from evidence_lab.storage import Store
 from evidence_lab.graph import graph_descriptor
@@ -96,7 +98,8 @@ def public_job(job: dict) -> dict:
 
 def make_store(config) -> Store:
     return Store(config.database.dsn, limits=config.ingestion.model_dump(mode="json"), memory=config.memory.model_dump(),
-                 browser_credentials=config.runtime.mode == "live" and config.runtime.credentials == "browser")
+                 browser_credentials=config.runtime.mode == "live" and config.runtime.credentials == "browser",
+                 pool_max_size=config.database.pool_max_size)
 
 
 def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
@@ -105,6 +108,7 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
 
     if isinstance(config, (str, Path)):
         config = load_config(config)
+    owns_store = store is None
     store = store if store is not None else make_store(config)
     owns_hub = hub is None
     hub = hub if hub is not None else ProviderHub(config, store=store)
@@ -130,24 +134,40 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
             yield
         if owns_hub:
             await hub.aclose()
+        if owns_store:
+            await run_in_threadpool(store.close)
 
     app = FastAPI(title="Evidence Lab", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(UploadBodyLimit, limit=config.ingestion.max_upload_bytes + 1024**2)
     app.state.config, app.state.store, app.state.hub = config, store, hub
+    rate_limit = config.runtime.api_rate_limit_per_minute
+    app.state.rate_limiter = RateLimiter(rate_limit) if rate_limit else None
+    app.state.request_counters = RequestCounters()
+    app.state.rate_limited = 0
 
     @app.middleware("http")
     async def operator_boundary(request: Request, call_next):
         if request.url.path.startswith("/api/"):
             token = config.runtime.operator_token
+            supplied = request.headers.get("authorization", "")
+            authenticated = bool(token) and hmac.compare_digest(
+                supplied.encode(), ("Bearer " + token.get_secret_value()).encode())
+            limiter = app.state.rate_limiter
+            if limiter is not None:
+                wait = limiter.acquire(client_key(supplied, request.client.host if request.client else None,
+                                                  authenticated=authenticated))
+                if wait:
+                    app.state.rate_limited += 1
+                    return JSONResponse({"detail": "Too many requests. Retry later.", "code": "rate_limited"},
+                                        status_code=429, headers={"Retry-After": retry_after_header(wait),
+                                                                  "Cache-Control": "no-store"})
             is_mcp = request.url.path == "/api/mcp" or request.url.path.startswith("/api/mcp/")
             if is_mcp and (token is None or not token.get_secret_value().strip()):
                 return JSONResponse({"detail": "MCP requires a configured operator token.", "code": "unauthorized"},
                                     status_code=401)
             if token:
-                supplied = request.headers.get("authorization", "")
-                expected = "Bearer " + token.get_secret_value()
-                if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                if not authenticated:
                     return JSONResponse({"detail": "An operator token is required.", "code": "unauthorized"},
                                         status_code=401)
             # REST writes retain same-origin protection. Authenticated MCP requests
@@ -165,6 +185,8 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
                     return JSONResponse({"detail": "Upload exceeds the configured limit.", "code": "upload_too_large"},
                                         status_code=413)
         response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            app.state.request_counters.record(request.method, response.status_code)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
@@ -251,6 +273,15 @@ def create_app(config, *, store=None, hub=None, initialize=True) -> FastAPI:
         ready = store.health()
         return JSONResponse({"status": "ready" if ready else "not_ready", "mode": config.runtime.mode},
                             status_code=200 if ready else 503)
+
+    @app.get("/api/metrics")
+    async def metrics():
+        try:
+            snapshot = await run_in_threadpool(store.metrics_snapshot)
+        except ProviderError:
+            snapshot = None
+        body = render_metrics(snapshot, app.state.request_counters.snapshot(), app.state.rate_limited)
+        return Response(body, media_type=METRICS_CONTENT_TYPE)
 
     @app.get("/api/status")
     def status(request: Request, corpus_id: str = "default"):

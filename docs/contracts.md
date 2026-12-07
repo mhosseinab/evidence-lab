@@ -70,7 +70,7 @@ per-option probabilities; they remain uncalibrated model outputs.
 
 ## Store
 
-`evidence_lab.storage.Store(dsn: str, limits: dict | None = None)` uses sync psycopg connections, short transactions. Public methods:
+`evidence_lab.storage.Store(dsn: str, limits: dict | None = None, ..., pool_max_size: int | None = None)` uses sync psycopg connections, short transactions. With `pool_max_size` (API and worker set it from `database.pool_max_size`, default 10) connections come from a bounded `psycopg_pool` pool released by `Store.close()`; without it each transaction opens its own connection. Public methods:
 
 * `migrate()` and `health() -> bool`
 * `ensure_corpus(corpus_id: str, space: dict) -> dict` where space has id, dimensions, model, fingerprint. Never silently switch an existing active space.
@@ -113,7 +113,7 @@ Module `evidence_lab.evaluation` owns schemas, paired A/B/C/D runner, controlled
 
 ## HTTP/UI
 
-API routes from plan plus GET /api/status, GET /api/documents, GET /api/runs, GET /api/evaluations, POST /api/jobs/{id}/cancel, GET /api/runs/{id}/trace. Document upload uses multipart `file`, `corpus_id=default`, optional document_id. Query POST JSON `{question,corpus_id:"default"}`. Source preview `/api/source-versions/{id}`; download original at `/api/source-versions/{id}/download`. Evaluation POST JSON `{dataset:"demo"}`. Use JSON errors `{detail: safe string, code:...}`. Upload/query/eval mutations return202 with IDs; polling terminal statuses. GET /api/status exposes mode, policy state, corpus counts, redacted profile names/model IDs, budget summaries, no secrets. Auth optional operator token in config; default bind localhost. UI uses safe textContent, no unsanitized innerHTML for uploaded/model text.
+API routes from plan plus GET /api/metrics (Prometheus text, aggregate counts only, same token rule as /api/), GET /api/status, GET /api/documents, GET /api/runs, GET /api/evaluations, POST /api/jobs/{id}/cancel, GET /api/runs/{id}/trace. Document upload uses multipart `file`, `corpus_id=default`, optional document_id. Query POST JSON `{question,corpus_id:"default"}`. Source preview `/api/source-versions/{id}`; download original at `/api/source-versions/{id}/download`. Evaluation POST JSON `{dataset:"demo"}`. Use JSON errors `{detail: safe string, code:...}`. Upload/query/eval mutations return202 with IDs; polling terminal statuses. GET /api/status exposes mode, policy state, corpus counts, redacted profile names/model IDs, budget summaries, no secrets. Auth optional operator token in config; default bind localhost. UI uses safe textContent, no unsanitized innerHTML for uploaded/model text.
 
 The Vue/TypeScript dashboard consumes these HTTP contracts through runtime-validated helpers in `apps/dashboard/src/api/` and types in `src/types/`. Components use Vue interpolation for untrusted text; answer views preserve the release gate and never render private drafts. Views live in `src/views/`, shared components in `src/components/`, state/actions in `src/composables/`, and CSS in `src/assets/`; `task dashboard:build` creates `apps/dashboard/dist/`, which FastAPI serves directly at `/` and `/static` from the repository root. `task dashboard:serve` starts this combined API/dashboard service. Run `task dashboard:typecheck` and `task dashboard:test` when changing dashboard request/response handling. Generated static files are build outputs, not contract sources.
 

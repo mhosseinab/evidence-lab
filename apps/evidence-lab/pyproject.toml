@@ -25,6 +25,7 @@ dependencies = [
   "langsmith==0.14.4",
   "langchain-openai==1.6.7",
   "mcp==2.3.0",
+  "psycopg-pool==3.3.0",
 ]
 
 [project.scripts]
